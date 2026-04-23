@@ -1,0 +1,53 @@
+kind: WorkflowTemplate
+apiVersion: argoproj.io/v1alpha1
+metadata:
+  name: wftpl-extract-kernel-version
+spec:
+  templates:
+    - name: extract-and-patch-dtk
+      inputs:
+        parameters:
+          - name: os-name
+            description: The ImageStreamTag name of the OS image (e.g., centos-stream-coreos-9)
+      outputs:
+        parameters:
+          - name: kernel-version
+            valueFrom:
+              path: /tmp/kernel-version.txt
+      script:
+        image: quay.io/okd/payload-workflows:latest
+        command: [bash]
+        source: |
+          #!/bin/bash
+          set -exo pipefail
+
+          OS_IST="release:{{inputs.parameters.os-name}}"
+          OS_IMAGE=$(oc get istag "${OS_IST}" -o jsonpath='{.image.dockerImageReference}')
+
+          if [ -z "${OS_IMAGE}" ]; then
+            echo "No OS image found for ${OS_IST}, skipping kernel version extraction"
+            echo "" > /tmp/kernel-version.txt
+            exit 0
+          fi
+
+          echo "Extracting kernel version from OS image: ${OS_IMAGE}"
+
+          KERNEL_VERSION=$(oc run dtk-kernel-extract --rm -i --restart=Never \
+            --image="${OS_IMAGE}" \
+            -- rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}" kernel-core 2>/dev/null | tail -1)
+
+          if [ -z "${KERNEL_VERSION}" ]; then
+            echo "Could not extract kernel version, DTK will use latest from repos"
+            echo "" > /tmp/kernel-version.txt
+            exit 0
+          fi
+
+          echo "Extracted kernel version: ${KERNEL_VERSION}"
+          echo "${KERNEL_VERSION}" > /tmp/kernel-version.txt
+
+          # Patch the driver-toolkit BuildConfig with the extracted kernel version
+          oc patch bc/driver-toolkit --type=json -p="[
+            {\"op\": \"replace\", \"path\": \"/spec/strategy/dockerStrategy/buildArgs/1/value\", \"value\": \"${KERNEL_VERSION}\"}
+          ]" || echo "Warning: could not patch driver-toolkit BuildConfig"
+
+          echo "Patched driver-toolkit BuildConfig with KERNEL_VERSION=${KERNEL_VERSION}"

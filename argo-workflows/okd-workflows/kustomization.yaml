@@ -6,6 +6,7 @@ resources:
   - 30-tpl-cleanup.yaml
   - 30-tpl-imagestreamtag.yaml
   - 30-tpl-release.yaml
+  - 35-tpl-extract-kernel-version.yaml
   - 40-mirror-and-customize.yaml
   - 50-build-okd-from-scratch.yaml
   - 50-mirror-and-rebuild-okd.yaml

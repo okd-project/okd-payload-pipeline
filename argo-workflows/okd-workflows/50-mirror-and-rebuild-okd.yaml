@@ -74,7 +74,8 @@ spec:
           { "buildConfig": "installer-artifacts", "overrideRepoUrl": "", "overrideBranch": "" },
           { "buildConfig": "cli-artifacts", "overrideRepoUrl": "", "overrideBranch": "" },
           { "buildConfig": "hyperkube", "overrideRepoUrl": "", "overrideBranch": "" },
-          { "buildConfig": "branding", "overrideRepoUrl": "", "overrideBranch": "" }
+          { "buildConfig": "branding", "overrideRepoUrl": "", "overrideBranch": "" },
+          { "buildConfig": "driver-toolkit", "overrideRepoUrl": "", "overrideBranch": "" }
           ], [
           { "buildConfig": "artifacts", "overrideRepoUrl": "", "overrideBranch": "" }
           ] ]

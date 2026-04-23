@@ -2,62 +2,77 @@ FROM registry.ci.openshift.org/ocp/4.12:base
 ARG KERNEL_VERSION=''
 ARG RT_KERNEL_VERSION=''
 ARG RHEL_VERSION=''
-RUN echo ${RHEL_VERSION} > /etc/yum/vars/releasever \
-    && yum install -y dnf-plugins-core && yum config-manager --best --setopt=install_weak_deps=False --save
+
+# If RHEL_VERSION is empty, infer it from /etc/os-release (used by OKD to always get the latest)
+RUN if [ "${RHEL_VERSION}" == "" ]; then source /etc/os-release && RHEL_VERSION=${VERSION_ID}; fi; \
+    if [ -f /etc/dnf/vars/releasever ]; then \
+      echo ${RHEL_VERSION} > /etc/dnf/vars/releasever; \
+    else \
+      echo ${RHEL_VERSION} > /etc/yum/vars/releasever; \
+    fi \
+    && echo -e "best=True\ninstall_weak_deps=False" >> /etc/dnf/dnf.conf
 
 # kernel packages needed to build drivers / kmods
-RUN yum -y install \
+RUN dnf -y install \
     kernel-core${KERNEL_VERSION:+-}${KERNEL_VERSION} \
     kernel-devel${KERNEL_VERSION:+-}${KERNEL_VERSION} \
+    kernel-devel-matched${KERNEL_VERSION:+-}${KERNEL_VERSION} \
     kernel-headers${KERNEL_VERSION:+-}${KERNEL_VERSION} \
     kernel-modules${KERNEL_VERSION:+-}${KERNEL_VERSION} \
-    kernel-modules-extra${KERNEL_VERSION:+-}${KERNEL_VERSION} \
-    && yum clean all
-
-RUN if [ $(arch) = x86_64 ] && grep -q '^ID="centos"' /etc/os-release; then \
-    dnf config-manager --set-enabled rt; \
-    fi
+    kernel-modules-extra${KERNEL_VERSION:+-}${KERNEL_VERSION}
 
 # real-time kernel packages
 RUN if [ $(arch) = x86_64 ]; then \
-    yum -y install \
+    if grep -q '^ID="centos"' /etc/os-release; then \
+      dnf config-manager --set-enabled rt 2>/dev/null || true; \
+    fi; \
+    dnf -y install \
     kernel-rt-core${RT_KERNEL_VERSION:+-}${RT_KERNEL_VERSION} \
     kernel-rt-devel${RT_KERNEL_VERSION:+-}${RT_KERNEL_VERSION} \
     kernel-rt-modules${RT_KERNEL_VERSION:+-}${RT_KERNEL_VERSION} \
-    kernel-rt-modules-extra${RT_KERNEL_VERSION:+-}${RT_KERNEL_VERSION} \
-    && yum clean all ; fi
+    kernel-rt-modules-extra${RT_KERNEL_VERSION:+-}${RT_KERNEL_VERSION} || true; \
+    fi
+
+# 64k-pages kernel packages for aarch64
+RUN if [ $(arch) = aarch64 ]; then \
+    dnf -y install \
+    kernel-64k-devel${KERNEL_VERSION:+-}${KERNEL_VERSION} \
+    kernel-64k-modules${KERNEL_VERSION:+-}${KERNEL_VERSION} \
+    kernel-64k-modules-extra${KERNEL_VERSION:+-}${KERNEL_VERSION}; \
+    fi
+
+RUN dnf -y install kernel-rpm-macros || true
 
 # Additional packages that are mandatory for driver-containers
-RUN yum -y install elfutils-libelf-devel kmod binutils kabi-dw && yum clean all
+RUN dnf -y install autoconf automake binutils elfutils-libelf-devel glibc kabi-dw kmod libtool
 
-# TODO[validate] replaced kernel-abi-whitelists with kernel-abi-stablelists: ref. https://bugzilla.redhat.com/show_bug.cgi?id=1953486
+# kernel-abi-stablelists for RHEL/CentOS 9+, kernel-abi-whitelists for 8
 RUN [ $(source /etc/os-release && echo $VERSION | cut -d'.' -f1) -gt 8 ] && \
-    yum -y install kernel-abi-stablelists || yum install -y install kernel-abi-whitelists ; \
-    yum clean all
+    dnf -y install kernel-abi-stablelists || dnf install -y kernel-abi-whitelists ; \
+    true
 
 # Find and install the GCC version used to compile the kernel
-# If it cannot be found (fails on some architecutres), install the default gcc
-RUN export INSTALLED_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}"  kernel-core) \
-&& GCC_VERSION=$(cat /lib/modules/${INSTALLED_KERNEL}/config | grep -Eo "Compiler: gcc \(GCC\) ([0-9\.]+)" | grep -Eo "([0-9\.]+)") \
-&& yum -y install gcc-${GCC_VERSION} \
-|| yum -y install gcc && \
-yum clean all
+RUN export INSTALLED_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}" kernel-core) && \
+    GCC_VERSION=$(cat /lib/modules/${INSTALLED_KERNEL}/config | grep -Eo "gcc \(GCC\) ([0-9\.]+)" | grep -Eo "([0-9\.]+)") && \
+    dnf -y install gcc-${GCC_VERSION} gcc-c++-${GCC_VERSION} || dnf -y install gcc gcc-c++
 
 # Additional packages that are needed for a subset (e.g DPDK) of driver-containers
-RUN yum -y install xz diffutils \
-    && yum clean all
+RUN dnf -y install xz diffutils flex bison
 
 # Packages needed to build driver-containers
-RUN yum -y install git make \
-    && yum clean all
+RUN dnf -y install git make rpm-build
 
-# Packages needed to sign and run externally build kernel modules
+# Packages needed to sign and run externally built kernel modules
 RUN if [ $(arch) == "x86_64" ] || [ $(arch) == "aarch64" ]; then \
     ARCH_DEP_PKGS="mokutil"; fi \
-    && yum -y install openssl keyutils $ARCH_DEP_PKGS \
-    && yum clean all
+    && dnf -y install openssl keyutils $ARCH_DEP_PKGS
+
+RUN dnf clean all && rm -rf /var/cache/dnf/*
 
 COPY manifests /manifests
+
+ARG TAGS=''
+RUN if echo "${TAGS:-}" | grep -q scos > /dev/null 2>&1; then sed -i 's/rhel-coreos/stream-coreos/g' /manifests/*; fi
 
 LABEL io.k8s.description="driver-toolkit is a container with the kernel packages necessary for building driver containers for deploying kernel modules/drivers on OpenShift" \
       name="driver-toolkit" \
@@ -65,7 +80,7 @@ LABEL io.k8s.description="driver-toolkit is a container with the kernel packages
       version="0.1"
 
 # Last layer for metadata for mapping the driver-toolkit to a specific kernel version
-RUN export INSTALLED_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}"  kernel-core); \
-    export INSTALLED_RT_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}"  kernel-rt-core); \
-    echo "{ \"KERNEL_VERSION\": \"${INSTALLED_KERNEL}\", \"RT_KERNEL_VERSION\": \"${INSTALLED_RT_KERNEL}\", \"RHEL_VERSION\": \"${RHEL_VERSION}\" }" > /etc/driver-toolkit-release.json
-
+RUN export INSTALLED_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}" kernel-core); \
+    export INSTALLED_RT_KERNEL=$(rpm -q --qf "%{VERSION}-%{RELEASE}.%{ARCH}+rt" kernel-rt-core 2>/dev/null || echo "not-installed"); \
+    export RHEL_VER=$(source /etc/os-release && echo ${VERSION_ID}); \
+    echo "{ \"KERNEL_VERSION\": \"${INSTALLED_KERNEL}\", \"RT_KERNEL_VERSION\": \"${INSTALLED_RT_KERNEL}\", \"RHEL_VERSION\": \"${RHEL_VER}\" }" > /etc/driver-toolkit-release.json
