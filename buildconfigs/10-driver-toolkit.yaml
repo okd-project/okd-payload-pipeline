@@ -2,6 +2,8 @@ apiVersion: build.openshift.io/v1
 kind: BuildConfig
 metadata:
   name: driver-toolkit
+  labels:
+    change-build-arg-tags: "true"
 spec:
   source:
     type: Git
@@ -27,6 +29,8 @@ spec:
       buildArgs:
       - name: RHEL_VERSION
         value: "9.0"
+      - name: KERNEL_VERSION
+        value: ""
   output:
     to:
       kind: ImageStreamTag

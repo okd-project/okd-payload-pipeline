@@ -124,6 +124,15 @@ spec:
                       ],
                       [ { "buildConfig": "cli", "overrideRepoUrl": "", "overrideBranch": "" } ]
                     ]
+        - - name: extract-kernel-version
+            when: "{{workflow.parameters.os-name}}!=fedora-coreos"
+            templateRef:
+              name: wftpl-extract-kernel-version
+              template: extract-and-patch-dtk
+            arguments:
+              parameters:
+                - name: os-name
+                  value: "{{workflow.parameters.os-name}}"
         - - name: batches
             template: batches
             arguments:
